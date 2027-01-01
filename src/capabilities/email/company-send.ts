@@ -20,7 +20,7 @@ import { recordDomain, recordRefused, recordSent } from "./mail-record";
 import { COMPANY_MAIL_KIND, countCompanyMailSent, optOutExtras, recipientGate } from "./outreach";
 import { copyRefusal, repliedCopy } from "./copied-mail";
 import { answerHeaders, threadMail } from "./mailbox";
-import { fileName } from "./mail-files";
+import { fileName, keepSent } from "./mail-files";
 import { readAttached } from "./mail-attach";
 import {
   DAILY_EMAIL_LIMIT,
@@ -196,6 +196,9 @@ export async function postCompanyEmail(from: MailSender, mail: CompanyMail, opts
     } catch (e) {
       console.error("email not put in a thread", String(e).slice(0, 200));
     }
+    // (a card's; the mail app keeps its own: mailbox-send.ts. It is out: its
+    // card doesn't wait for the copies)
+    if (mailbox && from.files && attached.length) from.files.later(keepSent(from.files, emailId, attached));
     if (from.db && !from.mailDryRun) await countCompanyMailSent(from.db, from.companyId, people.all.length);
     return emailId;
   };

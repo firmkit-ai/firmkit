@@ -29,6 +29,7 @@ import { handleMcpFileLink, makeFileLink, FILE_LINK_PATH } from "../src/mcp/mcp-
 import type { McpDeps } from "../src/mcp/mcp-tools";
 import { readFileSync } from "node:fs";
 import { fileObjects } from "./file-index-fakes";
+import { threadMail } from "../src/capabilities/email/mailbox";
 import { noteFiles } from "../src/capabilities/email/mail-files";
 import { APP_COMPANY_TOOL } from "../src/capabilities/hosting/app-company-run";
 import { toolRole } from "../src/platform/tool-roles";
@@ -624,7 +625,7 @@ await test("mail: our own company's mail app reads the company's emails for the 
   f.write(`apps/${APP_COMPANY_MAIL.app}/openpolsia.json`, `{"auth": true}`);
   const deployed: any = await f.apps.deploy({ name: APP_COMPANY_MAIL.app, goLive: true }, APP_COMPANY_MAIL.company);
   assert.equal(deployed.error, undefined);
-  f.sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, reply_to TEXT, origin TEXT, created_at TEXT NOT NULL, copy_of TEXT)");
+  f.sql.exec("CREATE TABLE IF NOT EXISTS email (id TEXT PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL, from_addr TEXT NOT NULL, to_addr TEXT NOT NULL, reply_to TEXT, origin TEXT, created_at TEXT NOT NULL, copy_of TEXT, auth TEXT, needs_reply INTEGER NOT NULL DEFAULT 0)");
   const put = (id: string, at: string, o: Record<string, string> = {}) =>
     f.sql.exec("INSERT INTO email (id, subject, body, from_addr, to_addr, reply_to, origin, created_at, copy_of) VALUES (?, 'Hello', ?, ?, 'hi@firm.example', ?, ?, ?, ?)", id, o.body ?? `text ${id}`, o.from ?? "Ann <ann@x.example>", o.replyTo ?? null, o.origin ?? "external", at, o.copyOf ?? null);
   // (Two at one moment, over the page's edge)
@@ -648,9 +649,13 @@ await test("mail: our own company's mail app reads the company's emails for the 
   card("w3", "email_reply", "rejected", reply);
   card("w4", "decision", "pending", reply);
   card("w5", "email_reply", "pending", "not json");
+  card("w6", "email_reply", "pending", JSON.stringify({ to: "ann@x.example", subject: "S", body: "B", cc: ["bob@y.example"], bcc: ["eve@z.example"], attachments: [{ path: "reports/q3.pdf", name: "q3.pdf", size: 6, v: "r2:1:e" }, null] }));
   // Sent, but a restart put its card back
   card("s1", "email_reply", "pending", reply);
-  assert.deepEqual((await call(OWNER)).data.waiting, [{ id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z" }]);
+  const waiting = (await call(OWNER)).data.waiting;
+  assert.deepEqual(waiting.find((w: any) => w.id === "w1"), { id: "w1", to: "ann@x.example", subject: "Re: Hello", body: "Hi Ann", inReplyTo: "long", at: "2026-12-05T10:00:00.000Z", cc: [], bcc: [], files: [] });
+  assert.deepEqual(waiting.find((w: any) => w.id === "w6"), { id: "w6", to: "ann@x.example", subject: "S", body: "B", inReplyTo: null, at: "2026-12-05T10:00:00.000Z", cc: ["bob@y.example"], bcc: ["eve@z.example"], files: [{ name: "q3.pdf", size: 6 }] });
+  assert.equal(waiting.length, 2);
   const ids = [...one.emails, ...two.emails].map((e: any) => e.id);
   assert.equal(ids.length, APP_COMPANY_MAIL.page + 12);
   assert.equal(new Set(ids).size, ids.length, "each once");
@@ -730,6 +735,18 @@ await test("mail: our own company's mail app reads the company's emails for the 
     assert.equal((await press(OWNER, { app: "admin" })).status, 404);
     assert.equal((await press(OWNER, { env: "preview" })).status, 404);
     assert.match((await press(OWNER)).error, /subject/, "the owner: as far as the email itself");
+    // (stored the way mail is: with its thread)
+    threadMail(f.sql, "z", {});
+    // Moving and read: the owner, in the live mail app
+    const move = async (email: string, args: unknown[], op = "moveMail", app: string = APP_COMPANY_MAIL.app) =>
+      (await runAppCompany(f.deps, { app, env: "production", creds: credsOf(new Headers({ cookie: `${COMPANY_PASS.cookie}=${await passFor(email, { co: f, app })}`, "sec-fetch-site": "same-origin" }), "POST"), op, args })) as any;
+    for (const who of [ADMIN, MEMBER]) assert.match((await move(who, [["z"], "trash"])).error, /moveMail needs the owner/);
+    assert.equal((await move(OWNER, [["z"], "trash"], "moveMail", "admin")).status, 404);
+    for (const bad of [[], [[], "trash"], [["z"], "gone"], [[5], "trash"]]) assert.equal((await move(OWNER, bad)).status, 400);
+    assert.deepEqual((await move(OWNER, [["z"], "archive"])).data, { emails: 1 });
+    await move(OWNER, [["z"]], "markSeen");
+    const moved = (await call(OWNER, [undefined, 1])).data;
+    assert.deepEqual([moved.emails[0].folder, moved.emails[0].seen, moved.changed.map((m: any) => [m.id, m.folder, m.seen])], ["archive", true, [["z", "archive", true]]]);
     await r2.delete("c1/files/mail/z/1.pdf");
     assert.match((await file(OWNER, ["z", 1])).error, /was deleted/);
   } finally {
